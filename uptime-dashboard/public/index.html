@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>System Uptime Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 20px;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-bottom: 40px;
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 8px;
+      text-align: center;
+    }
+    th {
+      background-color: #f2f2f2;
+    }
+    .status-online {
+      color: green;
+      font-weight: bold;
+    }
+    .status-offline {
+      color: red;
+      font-weight: bold;
+    }
+    .status-unknown {
+      color: gray;
+      font-weight: bold;
+    }
+    #periodButtons button {
+      margin-right: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    #periodButtons button.active {
+      background-color: #007bff;
+      color: white;
+      border: none;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h1>System Uptime Dashboard</h1>
+
+  <h2>Snapshot Summary</h2>
+  <table id="summaryTable">
+    <thead>
+      <tr>
+        <th>System</th>
+        <th>Current Status</th>
+        <th>Avg Last Hour (%)</th>
+        <th>Avg Last Day (%)</th>
+        <th>Avg Last Week (%)</th>
+        <th>Avg Last Month (%)</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <h2>Uptime Graph</h2>
+  <div id="periodButtons">
+    <button data-period="hourly" class="active">Hourly</button>
+    <button data-period="daily">Daily</button>
+    <button data-period="weekly">Weekly</button>
+    <button data-period="monthly">Monthly</button>
+  </div>
+  <canvas id="uptimeChart" width="1000" height="400"></canvas>
+
+  <script>
+    const summaryTableBody = document.querySelector("#summaryTable tbody");
+    const ctx = document.getElementById("uptimeChart").getContext("2d");
+    let chart = null;
+    const systems = [
+      "hiskenya",
+      "testhiskenya",
+      "kmhfl",
+      "histracker",
+      "elearning",
+      "pharmacyreporting",
+    ];
+
+    function colorForSystem(key) {
+      const colors = {
+        hiskenya: "rgba(75, 192, 192, 1)",
+        testhiskenya: "rgba(255, 99, 132, 1)",
+        kmhfl: "rgba(54, 162, 235, 1)",
+        histracker: "rgba(255, 206, 86, 1)",
+        elearning: "rgba(153, 102, 255, 1)",
+        pharmacyreporting: "rgba(255, 159, 64, 1)",
+      };
+      return colors[key] || "rgba(0,0,0,1)";
+    }
+
+    function formatDate(timestamp, period) {
+      const date = new Date(timestamp * 1000);
+      switch (period) {
+        case "hourly":
+          return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        case "daily":
+          return date.toLocaleTimeString([], { hour: '2-digit', hour12: false });
+        case "weekly":
+        case "monthly":
+          return date.toLocaleDateString();
+        default:
+          return date.toLocaleString();
+      }
+    }
+
+    async function fetchSummary() {
+      try {
+        const res = await fetch("/api/summary");
+        const data = await res.json();
+        updateSummaryTable(data);
+      } catch (e) {
+        console.error("Failed to fetch summary", e);
+      }
+    }
+
+    function updateSummaryTable(data) {
+      summaryTableBody.innerHTML = "";
+      for (const sys of data) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${sys.system}</td>
+          <td class="status-${sys.currentStatus}">${sys.currentStatus}</td>
+          <td>${sys.avgLastHour}</td>
+          <td>${sys.avgLastDay}</td>
+          <td>${sys.avgLastWeek}</td>
+          <td>${sys.avgLastMonth}</td>
+        `;
+        summaryTableBody.appendChild(tr);
+      }
+    }
+
+    async function fetchUptimeData(period) {
+      try {
+        const res = await fetch(`/api/uptime/${period}`);
+        const data = await res.json();
+        return data;
+      } catch (e) {
+        console.error("Failed to fetch uptime data", e);
+        return null;
+      }
+    }
+
+    function prepareChartData(rawData, period) {
+      // Build labels: union of timestamps for all systems (sorted)
+      const allTimestampsSet = new Set();
+      for (const sys of systems) {
+        if (rawData[sys]) {
+          rawData[sys].forEach((p) => allTimestampsSet.add(p.time));
+        }
+      }
+      const allTimestamps = Array.from(allTimestampsSet).sort((a, b) => a - b);
+
+      // For each system build dataset array, fill missing timestamps with null (to create gaps)
+      const datasets = systems.map((sys) => {
+        const dataPoints = rawData[sys] || [];
+        const timeToUptime = new Map(dataPoints.map((p) => [p.time, p.uptime]));
+        return {
+          label: sys,
+          data: allTimestamps.map((t) =>
+            timeToUptime.has(t) ? timeToUptime.get(t) : null
+          ),
+          borderColor: colorForSystem(sys),
+          backgroundColor: colorForSystem(sys),
+          spanGaps: true,
+          fill: false,
+          tension: 0.1,
+        };
+      });
+
+      // Convert timestamps to labels
+      const labels = allTimestamps.map((t) => formatDate(t, period));
+
+      return { labels, datasets };
+    }
+
+    async function renderChart(period) {
+      const rawData = await fetchUptimeData(period);
+      if (!rawData) return;
+
+      const chartData = prepareChartData(rawData, period);
+
+      if (chart) {
+        chart.destroy();
+      }
+
+      chart = new Chart(ctx, {
+        type: "line",
+        data: chartData,
+        options: {
+          responsive: true,
+          interaction: {
+            mode: "index",
+            intersect: false,
+          },
+          stacked: false,
+          scales: {
+            y: {
+              min: 0,
+              max: 100,
+              title: {
+                display: true,
+                text: "Uptime (%)",
+              },
+            },
+            x: {
+              title: {
+                display: true,
+                text: period.charAt(0).toUpperCase() + period.slice(1),
+              },
+            },
+          },
+          plugins: {
+            legend: {
+              position: "top",
+            },
+            tooltip: {
+              callbacks: {
+                label: function (context) {
+                  return context.dataset.label + ": " + context.parsed.y + "%";
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+
+    // Handle period button clicks
+    const periodButtons = document.querySelectorAll("#periodButtons button");
+    let currentPeriod = "hourly";
+
+    periodButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        periodButtons.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentPeriod = btn.getAttribute("data-period");
+        renderChart(currentPeriod);
+      });
+    });
+
+    // Initial load
+    fetchSummary();
+    renderChart(currentPeriod);
+
+    // Refresh summary every 5 seconds
+    setInterval(fetchSummary, 5000);
+    // Refresh chart every 15 seconds
+    setInterval(() => renderChart(currentPeriod), 15000);
+  </script>
+</body>
+</html>
